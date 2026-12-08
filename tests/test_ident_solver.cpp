@@ -1,6 +1,7 @@
 // Solver tests: synthetic recovery, actuator projection, CAD fill invariance.
 #include "test_framework.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <random>
 #include <vector>
@@ -14,7 +15,9 @@ namespace {
 std::vector<SamplePoint> synthetic_samples(const Phi70& phi, const Vec7& a,
                                            const Vec7& fv, const Vec7& b,
                                            const Vec7& jm, int n = 400,
-                                           unsigned seed = 1) {
+                                           unsigned seed = 1,
+                                           const Vec3& gravity = {0.0, 0.0,
+                                                                  -9.81}) {
     std::mt19937_64 rng(seed);
     std::uniform_real_distribution<double> qd(-0.7, 0.7);
     std::uniform_real_distribution<double> vd(-1.0, 1.0);
@@ -28,7 +31,7 @@ std::vector<SamplePoint> synthetic_samples(const Phi70& phi, const Vec7& a,
             sp.dq[size_t(j)] = vd(rng);
             sp.ddq[size_t(j)] = ad(rng);
         }
-        const auto Y = active_regressor(sp.q, sp.dq, sp.ddq, 300.0);
+        const auto Y = active_regressor(sp.q, sp.dq, sp.ddq, 300.0, gravity);
         for (int j = 0; j < kJoints; ++j) {
             double tau = 0.0;
             for (int c = 0; c < kInertiaParams; ++c) {
@@ -301,4 +304,40 @@ TEST(ident_solver_output_is_physically_valid) {
     opt.physical_links = false;
     const IdentResult r = identify(samples, opt);
     CHECK(physically_valid(r.phi));
+}
+
+TEST(ident_solver_uses_the_configured_gravity_direction) {
+    // Side-mount data: gravity is along -Y in the base frame, not -Z.  With
+    // fixed inertia the friction columns are the only free parameters, so the
+    // fit is exact only when the solver is told the same direction.
+    const Phi70 phi = cad_phi();
+    Vec7 a{}, fv{}, b{}, jm{};
+    for (int j = 0; j < kJoints; ++j) {
+        a[size_t(j)] = 0.5;
+        fv[size_t(j)] = 0.1;
+    }
+    const Vec3 side{0.0, -9.81, 0.0};
+    const auto samples = synthetic_samples(phi, a, fv, b, jm, 400, 17, side);
+
+    IdentifyOptions opt;
+    opt.fix_inertia = true;
+    opt.fixed_phi = phi;
+    opt.friction_ridge = 0.0;
+    opt.dc_ridge = 0.0;
+    opt.armature_ridge = 0.0;
+    opt.physical_links = false;
+    opt.gravity = side;
+    const IdentResult ok = identify(samples, opt);
+    for (int j = 0; j < kJoints; ++j) {
+        CHECK_NEAR(ok.coulomb[size_t(j)], 0.5, 2e-6);
+        CHECK_NEAR(ok.viscous[size_t(j)], 0.1, 2e-6);
+        CHECK(ok.info.rmse[size_t(j)] < 1e-6);
+    }
+
+    // The same data cannot be explained with the default upright gravity.
+    opt.gravity = Vec3{0.0, 0.0, -9.81};
+    const IdentResult bad = identify(samples, opt);
+    double worst = 0.0;
+    for (double v : bad.info.rmse) worst = std::max(worst, v);
+    CHECK(worst > 0.1);
 }

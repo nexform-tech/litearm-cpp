@@ -48,6 +48,7 @@
 //
 // This path is deliberately explicit: --go is required for motion and
 // --write-model is required to touch the firmware dynamics model.
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -87,6 +88,64 @@ Vec7 parse_vec7(const std::string& text, const Vec7& fallback) {
         out[size_t(i++)] = std::atof(part.c_str());
     }
     return out;
+}
+
+/// Base-frame gravity for the physical mount.  The default is the upright
+/// mount (z down); every other installation direction is given explicitly,
+/// e.g. --gravity 0,-9.81,0 for a side mount.
+Vec3 parse_gravity(const example::Args& args) {
+    Vec3 g{0.0, 0.0, -9.81};
+    if (!args.has("gravity")) return g;
+    std::istringstream ss(args.str("gravity", ""));
+    std::string part;
+    int i = 0;
+    while (std::getline(ss, part, ',')) {
+        std::istringstream ps(part);
+        double v = 0.0;
+        char extra = 0;
+        if (i >= 3 || !(ps >> v) || (ps >> extra) || !std::isfinite(v)) {
+            throw InvalidCommandError(
+                "--gravity requires exactly three finite values: X,Y,Z");
+        }
+        g[size_t(i++)] = v;
+    }
+    if (i != 3 || (g[0] == 0.0 && g[1] == 0.0 && g[2] == 0.0)) {
+        throw InvalidCommandError(
+            "--gravity requires exactly three finite values and a non-zero "
+            "vector: X,Y,Z");
+    }
+    return g;
+}
+
+void print_gravity(const Vec3& g) {
+    std::printf("gravity (base frame): [%.4f, %.4f, %.4f] m/s^2\n", g[0], g[1],
+                g[2]);
+}
+
+/// Write the mount direction to the firmware (0x28 item 6) so movej, holding
+/// and the post-run model use the same gravity as the identification.  Capture
+/// itself clears the FF mask, so this does not change the identification
+/// samples; it keeps the surrounding motion consistent.  The write is
+/// RAM-only: a reboot restores the previous vector.
+void apply_firmware_gravity(Arm& arm, const Vec3& g) {
+    Vec3 before{};
+    for (int k = 0; k < 3; ++k) before[size_t(k)] = arm.get_ff_scalar(6, k).value;
+    arm.set_gravity_vector(g);
+    Vec3 after{};
+    double err = 0.0;
+    for (int k = 0; k < 3; ++k) {
+        after[size_t(k)] = arm.get_ff_scalar(6, k).value;
+        err = std::max(err, std::abs(after[size_t(k)] - g[size_t(k)]));
+    }
+    std::printf("  firmware gravity (0x28 item 6): [%.4f, %.4f, %.4f] -> "
+                "[%.4f, %.4f, %.4f] readback_err=%.3g\n",
+                before[0], before[1], before[2], after[0], after[1], after[2],
+                err);
+    if (err > 1e-3) {
+        std::printf("  WARNING: firmware gravity readback differs from the "
+                    "requested mount; motion and the identification model will "
+                    "disagree about gravity\n");
+    }
 }
 
 std::string read_file(const std::string& path) {
@@ -230,6 +289,9 @@ void write_outputs(const IdentResult& result, const ExportInfo& info,
         f << "# mass: unit-mass gauge (m=1), re-identified with the mass fixed; "
              "not a physical-mass rescale\n";
     }
+    const Vec3 g = parse_gravity(args);
+    f << "# gravity: " << g[0] << "," << g[1] << "," << g[2]
+      << " m/s^2 (base frame; --gravity)\n";
     f << "# serial: " << info.robot_serial;
     if (!info.urdf_path.empty()) f << "  urdf: " << info.urdf_path;
     if (!info.urdf_sha256.empty()) f << "  urdf_sha256: " << info.urdf_sha256;
@@ -290,8 +352,10 @@ void write_fourier_csv(const std::string& path,
     std::printf("wrote %s\n", path.c_str());
 }
 
-IdentifyOptions make_solve_options(const example::Args& args) {
+IdentifyOptions make_solve_options(const example::Args& args,
+                                   const Vec3& gravity) {
     IdentifyOptions o;
+    o.gravity = gravity;
     o.regularization = args.num("regularization", o.regularization);
     o.friction_ridge = args.num("friction-ridge", o.friction_ridge);
     o.dc_ridge = args.num("dc-ridge", o.dc_ridge);
@@ -337,9 +401,12 @@ int run_offline(const example::Args& args) {
         throw InvalidCommandError("--write-model requires --load-result or --go");
     }
     require_sn_template(args);  // fail before solving: the result is SN-only
+    const Vec3 gravity = parse_gravity(args);
+    print_gravity(gravity);
     const auto samples = load_fourier_csv(args.str("input-csv", ""));
     std::printf("loaded %zu samples\n", samples.size());
-    const IdentResult result = identify(samples, make_solve_options(args));
+    const IdentResult result =
+        identify(samples, make_solve_options(args, gravity));
     print_result(result);
     const ExportInfo info = make_export_info(
         args, 0, kExternalHarmonics, args.num("period", kDefaultPeriod), 0.15, {});
@@ -388,11 +455,19 @@ int run_load_result(const example::Args& args) {
 
     auto arm = example::make_arm(args);
     std::printf("WARNING: writing the firmware model requires a disarmed, supported arm\n");
+    const Vec3 gravity = parse_gravity(args);
+    print_gravity(gravity);
+    if (args.has("no-set-gravity")) {
+        std::printf("--no-set-gravity: firmware gravity vector unchanged\n");
+    } else {
+        apply_firmware_gravity(*arm, gravity);
+    }
     WriteModelOptions wopt;
     wopt.write_jm = args.has("write-jm");
     wopt.write_friction = args.has("write-friction");
     wopt.check_gravity = !args.has("no-gravity-check");
     wopt.rollback_on_gravity_mismatch = args.has("rollback-gravity");
+    wopt.gravity = gravity;
     wopt.allow_nonphysical =
         args.has("allow-nonphysical") || fixed_output || result.info.fixed_inertia;
     const WriteModelReport rep = write_model(*arm, result, wopt);
@@ -433,6 +508,8 @@ int run_real(Arm& arm, const example::Args& args) {
         return 1;
     }
     std::printf("model frames: Craig/MDH link frames (DH/litearm_dh.urdf)\n");
+    const Vec3 gravity = parse_gravity(args);
+    print_gravity(gravity);
 
     const Limits limits = read_limits(arm);
     const double period = args.num("period", kDefaultPeriod);
@@ -517,6 +594,17 @@ int run_real(Arm& arm, const example::Args& args) {
     }
     require_sn_template(args);  // fail before motion: the result is SN-only
 
+    // movej to the start and the final hold run with the firmware feedforward;
+    // give them the same mount direction the solver will use.  (The capture
+    // itself clears the FF mask, so the samples are pure PD either way.)
+    // The default vector is upright; --no-set-gravity keeps the firmware's
+    // current vector and applies --gravity to the host model only.
+    if (args.has("no-set-gravity")) {
+        std::printf("--no-set-gravity: firmware gravity vector unchanged\n");
+    } else {
+        apply_firmware_gravity(arm, gravity);
+    }
+
     if (args.has("home-first")) {
         std::printf("home: enable and return to the zero pose (0.10 rad/s)\n");
         arm.enable();
@@ -568,7 +656,8 @@ int run_real(Arm& arm, const example::Args& args) {
     write_fourier_csv(out_dir + "/fourier_log.csv", per_segment, copt.cycles,
                       period);
 
-    const IdentResult result = identify(samples, make_solve_options(args));
+    const IdentResult result =
+        identify(samples, make_solve_options(args, gravity));
     print_result(result);
     std::vector<Vec7> executed;
     for (const auto& p : plans) executed.push_back(p.q0_after);
@@ -583,6 +672,7 @@ int run_real(Arm& arm, const example::Args& args) {
         wopt.write_friction = args.has("write-friction");
         wopt.check_gravity = !args.has("no-gravity-check");
         wopt.rollback_on_gravity_mismatch = args.has("rollback-gravity");
+        wopt.gravity = gravity;
         wopt.allow_nonphysical = !args.has("full-inertia") ||
                                  args.has("allow-nonphysical") ||
                                  result.info.fixed_inertia;
@@ -625,6 +715,12 @@ int main(int argc, char** argv) {
         "                          examples/SN.yaml\n"
         "  --full-inertia          solve all 96 parameters instead of the default\n"
         "                          fixed-inertia friction-only scheme\n"
+        "  --gravity X,Y,Z         base-frame gravity vector (default 0,0,-9.81,\n"
+        "                          i.e. upright mount). On real-arm runs the\n"
+        "                          vector is written to the arm (0x28 item 6)\n"
+        "                          before movej; --no-set-gravity skips the write\n"
+        "  --no-set-gravity        use --gravity in the host model only; do not\n"
+        "                          change the firmware gravity vector\n"
         "  --allow-nonphysical     allow loading/writing an inertia model that is\n"
         "                          not physically realizable\n"
         "  --send-hz H             streaming rate (default 300)\n"

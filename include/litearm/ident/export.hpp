@@ -65,6 +65,10 @@ struct WriteModelOptions {
     /// item 9 = fv, item 10 = fc0, item 11 = fc1.
     bool write_friction = false;
     bool check_gravity = true;
+    /// Base-frame gravity for the host RNEA in the post-write check.  It must
+    /// match the mount direction the identification used (10_identify
+    /// --gravity) and the firmware's gravity vector.
+    Vec3 gravity{0.0, 0.0, -9.81};
     double gravity_tolerance_nm = 0.25;
     bool rollback_on_gravity_mismatch = false;
     /// Allow writing an inertia block that fails physically_valid().  Needed

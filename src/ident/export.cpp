@@ -585,7 +585,8 @@ WriteModelReport write_model(Arm& arm, const IdentResult& result,
 
     if (options.check_gravity) {
         for (const auto& q : gravity_check_poses()) {
-            const Vec7 g_host = rnea(q, Vec7{}, Vec7{}, result.phi);
+            const Vec7 g_host =
+                rnea(q, Vec7{}, Vec7{}, result.phi, options.gravity);
             const auto g_fw = arm.model().get_gravity(std::vector<double>(q.begin(), q.end())).value;
             for (int j = 0; j < kJoints; ++j) {
                 rep.max_gravity_delta_nm = std::max(

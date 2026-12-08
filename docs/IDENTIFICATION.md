@@ -161,6 +161,18 @@ recovered.
 The command loop aborts on a send-deadline slip, joint fault, or excessive
 tracking error. The arm is left enabled and holding at the end.
 
+**Mount direction.** The host model uses a base-frame gravity vector, default
+`0,0,-9.81` (upright mount). For a side or inverted installation pass
+`--gravity X,Y,Z` (e.g. `--gravity 0,-9.81,0`). On a real-arm run the same
+vector is also written to the firmware (`set_gravity_vector`, 0x28 item 6) and
+read back before `movej`; `--no-set-gravity` leaves the firmware vector
+unchanged and applies the vector to the host model only. Capture clears the FF
+mask, so the gravity command does not change the samples themselves, but it
+keeps `movej`/holding and the post-write gravity check on the same direction.
+The exported SN header records the vector. Using the wrong direction biases
+every inertia/gravity term in the fit — the firmware vector alone is not
+enough, and the solver vector alone leaves `movej` under-compensated.
+
 `--home-first` uses a 60 s home window. The default `Arm::home()` timeout (15 s)
 is too short when the arm starts folded against the hard stops: the firmware
 homes at a fixed 0.10 rad/s, so more than 1.5 rad of travel can exceed 15 s even
