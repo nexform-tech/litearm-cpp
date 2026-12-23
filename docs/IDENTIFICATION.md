@@ -31,15 +31,28 @@ The identified parameter vector has 96 entries:
 | `[91,96)` | armature `jm3..jm7` |
 
 `fc0 = a + b` and `fc1 = -a + b`. `jm1/jm2` are structurally collinear with
-link1/link2 `Izz` and are fixed to 0. `fv2/fv3` are HYY reserved fields and stay
-0. The inertia block uses the Pinocchio `toDynamicParameters` convention; the
-firmware model's `set_body` fields are about the COM, so `phi_to_body10` performs
-the parallel-axis conversion.
+link1/link2 `Izz` and are fixed to 0; `jm3..jm7` are identification basis
+coefficients and may be negative (matching the firmware `dyn_jm_default.h`
+convention). `fv2/fv3` are HYY reserved fields and stay 0. The inertia block uses
+the Pinocchio `toDynamicParameters` convention; the firmware model's `set_body`
+fields are about the COM, so `phi_to_body10` performs the parallel-axis
+conversion.
+
+The default friction regressor matches firmware 1.14.4 `law_friction_v2`:
+`th = tanh(dq/eps)` with `eps = fric_v2_eps` (default 0.05), odd column `a*th`
+and even column `b*th^2` (equivalently `fv*dq + 0.5*(fc0-fc1)*th +
+0.5*(fc0+fc1)*th^2`). Use `--fric-eps` to override `eps`, or
+`--fric-model atan --coulomb-k K` for the legacy `(2/pi)*atan(K*dq)` / `|sc|`
+regressor used by older results. `--fric-eps` must lie in the firmware clamp
+range `[1e-3, 0.5]`; `--coulomb-k` must be finite and positive.
 
 **Default fixed-inertia scheme.** `10_identify` normally fixes all 70 inertia
 parameters from `examples/SN.yaml` and identifies only the friction/armature
-block; see "Fixed inertia" below. Use `--full-inertia` to solve the full 96
-parameters instead.
+block; see "Fixed inertia" below. The shipped template is temporarily hardcoded
+to the firmware 1.14.4 default bank (`defaults.c` / `dyn_model_data.h` /
+`dyn_jm_default.h`); a flash-imported per-arm bank must still be supplied with
+`--fixed-model` until firmware parameter readback is implemented. Use
+`--full-inertia` to solve the full 96 parameters instead.
 
 **Unit-mass gauge (`--full-inertia`).** The controller's factory bank writes
 every arm-link mass as 1.0 (the vendor SN template does the same). `10_identify`
@@ -125,9 +138,12 @@ convention, the optional `--urdf`/`--urdf-sha256` provenance, and the capture
 parameters. The older `identified_params_*.yaml` schema is no longer written
 (examples 10 and 11 can still read it with `--load-result`/`--load-params`).
 
-On the Python reference log the C++ solver reproduces the Python result:
-`rank=69/96`, `rank_inertia=43/70`, per-joint RMSE
-`0.5264 / 0.7338 / 0.3649 / 0.2424 / 0.1271 / 0.0683 / 0.0799 Nm`.
+On the Python reference log the C++ solver reproduces the Python result with
+the legacy regressor (`--fric-model atan --coulomb-k 300`, which the Python 17
+log used): `rank=69/96`, `rank_inertia=43/70`, per-joint RMSE
+`0.5264 / 0.7338 / 0.3649 / 0.2424 / 0.1271 / 0.0683 / 0.0799 Nm`. The
+default is now the firmware v2 `tanh(dq/0.05)` regressor, so replaying an old
+log with default flags will not reproduce those numbers.
 
 ## Real-arm capture
 
@@ -278,7 +294,7 @@ valid (e.g. a controller bank with `m=1` and negative COM inertias); the run
 prints a warning. `rank_fit` is then the rank of the 26 active columns, while
 `rank` still describes the full 96-column regressor. `fv2/fv3` remain 0, and
 the usual non-negativity/`|b|<=a` projections still apply to the identified
-friction; in particular a solve that wants negative `jm` is clamped to 0.
+friction. `jm3..jm7` may be negative (only `jm1/jm2` are forced to 0).
 
 ```bash
 # Default scheme: fixed examples/SN.yaml, friction/armature only

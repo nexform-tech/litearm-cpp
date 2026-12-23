@@ -1,8 +1,10 @@
 // Example 10 - 96-parameter Fourier identification.
 //
 // Default scheme: the 70 inertia parameters are fixed from
-// examples/SN.yaml; only the friction/armature block
-// (fv, fc0, fc1, jm) is identified.  Pass --full-inertia to solve all 96
+// examples/SN.yaml (temporarily aligned to the firmware 1.14.4 default bank);
+// only the friction/armature block (fv, fc0, fc1, jm) is identified.  The
+// default friction regressor matches firmware 1.14.4 law_friction_v2
+// (tanh(dq/0.05), th and th^2 columns).  Pass --full-inertia to solve all 96
 // parameters, or --fixed-model FILE to use another fixed inertia bank.
 //
 // The only result file written is the controller's SN dynamics_parameters
@@ -264,6 +266,9 @@ void require_sn_template(const example::Args& args) {
     (void)read_file(sn_template_path(args));  // fail before motion
 }
 
+FrictionBasis friction_basis(const example::Args& args);
+void print_friction_basis(const FrictionBasis& fb);
+
 void write_outputs(const IdentResult& result, const ExportInfo& info,
                    const example::Args& args, bool external_trajectory) {
     require_sn_template(args);
@@ -292,6 +297,14 @@ void write_outputs(const IdentResult& result, const ExportInfo& info,
     const Vec3 g = parse_gravity(args);
     f << "# gravity: " << g[0] << "," << g[1] << "," << g[2]
       << " m/s^2 (base frame; --gravity)\n";
+    {
+        const FrictionBasis fb = friction_basis(args);
+        if (fb.shape == FrictionBasis::Shape::Tanh) {
+            f << "# friction: tanh(dq/" << fb.eps << ") (firmware v2)\n";
+        } else {
+            f << "# friction: (2/pi)*atan(" << fb.K << "*dq) (legacy)\n";
+        }
+    }
     f << "# serial: " << info.robot_serial;
     if (!info.urdf_path.empty()) f << "  urdf: " << info.urdf_path;
     if (!info.urdf_sha256.empty()) f << "  urdf_sha256: " << info.urdf_sha256;
@@ -352,16 +365,53 @@ void write_fourier_csv(const std::string& path,
     std::printf("wrote %s\n", path.c_str());
 }
 
+FrictionBasis friction_basis(const example::Args& args) {
+    std::string model = "tanh";
+    if (args.has("fric-model")) {
+        model = args.str("fric-model", "");
+    } else if (args.has("coulomb-k")) {
+        model = "atan";  // legacy: --coulomb-k alone selects the old atan shape
+    }
+    if (model == "tanh") {
+        const double eps = args.num("fric-eps", 0.05);
+        // Firmware 0x28 item 8 clamps fric_v2_eps to [1e-3, 0.5]; a value
+        // outside that range can never match the firmware's curve.
+        if (!(std::isfinite(eps) && eps >= 1e-3 && eps <= 0.5)) {
+            throw InvalidCommandError(
+                "--fric-eps must be finite and in [1e-3, 0.5] (firmware "
+                "fric_v2_eps clamp)");
+        }
+        return FrictionBasis::tanh(eps);
+    }
+    if (model == "atan") {
+        const double k = args.num("coulomb-k", 300.0);
+        if (!(std::isfinite(k) && k > 0.0)) {
+            throw InvalidCommandError("--coulomb-k must be finite and positive");
+        }
+        return FrictionBasis::atan(k);
+    }
+    throw InvalidCommandError("--fric-model must be tanh or atan");
+}
+
+void print_friction_basis(const FrictionBasis& fb) {
+    if (fb.shape == FrictionBasis::Shape::Tanh) {
+        std::printf("friction basis: tanh(dq/%.4g) (firmware v2)\n", fb.eps);
+    } else {
+        std::printf("friction basis: (2/pi)*atan(%.4g*dq) (legacy)\n", fb.K);
+    }
+}
+
 IdentifyOptions make_solve_options(const example::Args& args,
                                    const Vec3& gravity) {
     IdentifyOptions o;
     o.gravity = gravity;
+    o.friction = friction_basis(args);
+    print_friction_basis(o.friction);
     o.regularization = args.num("regularization", o.regularization);
     o.friction_ridge = args.num("friction-ridge", o.friction_ridge);
     o.dc_ridge = args.num("dc-ridge", o.dc_ridge);
     o.fix_dc = args.has("fix-dc");
     o.armature_ridge = args.num("armature-ridge", o.armature_ridge);
-    o.K_coulomb = args.num("coulomb-k", o.K_coulomb);
     o.physical_links = !args.has("no-physical-links");
     o.diagnostics_max_rows = size_t(args.num("diagnostics-max-rows", 100000));
 
@@ -403,10 +453,10 @@ int run_offline(const example::Args& args) {
     require_sn_template(args);  // fail before solving: the result is SN-only
     const Vec3 gravity = parse_gravity(args);
     print_gravity(gravity);
+    const IdentifyOptions solve_options = make_solve_options(args, gravity);
     const auto samples = load_fourier_csv(args.str("input-csv", ""));
     std::printf("loaded %zu samples\n", samples.size());
-    const IdentResult result =
-        identify(samples, make_solve_options(args, gravity));
+    const IdentResult result = identify(samples, solve_options);
     print_result(result);
     const ExportInfo info = make_export_info(
         args, 0, kExternalHarmonics, args.num("period", kDefaultPeriod), 0.15, {});
@@ -485,6 +535,7 @@ Limits read_limits(Arm& arm) {
     for (int j = 0; j < kJoints && j < int(jps.size()); ++j) {
         lim.q_min[size_t(j)] = jps[size_t(j)].q_min;
         lim.q_max[size_t(j)] = jps[size_t(j)].q_max;
+        lim.tau_max[size_t(j)] = jps[size_t(j)].tau_max;
     }
     return lim;
 }
@@ -510,6 +561,9 @@ int run_real(Arm& arm, const example::Args& args) {
     std::printf("model frames: Craig/MDH link frames (DH/litearm_dh.urdf)\n");
     const Vec3 gravity = parse_gravity(args);
     print_gravity(gravity);
+    // Validate solve options (friction basis, fixed model, conflicting flags)
+    // before any planned motion or firmware change.
+    const IdentifyOptions solve_options = make_solve_options(args, gravity);
 
     const Limits limits = read_limits(arm);
     const double period = args.num("period", kDefaultPeriod);
@@ -656,8 +710,7 @@ int run_real(Arm& arm, const example::Args& args) {
     write_fourier_csv(out_dir + "/fourier_log.csv", per_segment, copt.cycles,
                       period);
 
-    const IdentResult result =
-        identify(samples, make_solve_options(args, gravity));
+    const IdentResult result = identify(samples, solve_options);
     print_result(result);
     std::vector<Vec7> executed;
     for (const auto& p : plans) executed.push_back(p.q0_after);
@@ -727,6 +780,12 @@ int main(int argc, char** argv) {
         "  --kp LIST / --kd LIST   MIT gains (comma separated, 7 values)\n"
         "  --regularization L      inertia CAD ridge (default 1e-2)\n"
         "  --friction-ridge L      a/fv ridge (default 1e-2)\n"
+        "  --fric-model NAME       friction regressor shape: tanh (firmware\n"
+        "                          v2, default) or atan (legacy; also selected\n"
+        "                          when --coulomb-k is given)\n"
+        "  --fric-eps S            tanh(dq/S) width (default 0.05, firmware\n"
+        "                          fric_v2_eps clamp [1e-3, 0.5])\n"
+        "  --coulomb-k K           legacy atan steepness (default 300)\n"
         "  --dc-ridge L            asymmetry b ridge (default 1e5)\n"
         "  --fix-dc                force b=0\n"
         "  --armature-ridge L      jm ridge (default 1e-2)\n"

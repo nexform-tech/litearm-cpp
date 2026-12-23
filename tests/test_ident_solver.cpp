@@ -12,12 +12,11 @@ using namespace litearm::ident;
 
 namespace {
 
-std::vector<SamplePoint> synthetic_samples(const Phi70& phi, const Vec7& a,
-                                           const Vec7& fv, const Vec7& b,
-                                           const Vec7& jm, int n = 400,
-                                           unsigned seed = 1,
-                                           const Vec3& gravity = {0.0, 0.0,
-                                                                  -9.81}) {
+std::vector<SamplePoint> synthetic_samples(
+    const Phi70& phi, const Vec7& a, const Vec7& fv, const Vec7& b,
+    const Vec7& jm, int n = 400, unsigned seed = 1,
+    const Vec3& gravity = {0.0, 0.0, -9.81},
+    const FrictionBasis& basis = FrictionBasis::tanh()) {
     std::mt19937_64 rng(seed);
     std::uniform_real_distribution<double> qd(-0.7, 0.7);
     std::uniform_real_distribution<double> vd(-1.0, 1.0);
@@ -31,7 +30,7 @@ std::vector<SamplePoint> synthetic_samples(const Phi70& phi, const Vec7& a,
             sp.dq[size_t(j)] = vd(rng);
             sp.ddq[size_t(j)] = ad(rng);
         }
-        const auto Y = active_regressor(sp.q, sp.dq, sp.ddq, 300.0, gravity);
+        const auto Y = active_regressor(sp.q, sp.dq, sp.ddq, basis, gravity);
         for (int j = 0; j < kJoints; ++j) {
             double tau = 0.0;
             for (int c = 0; c < kInertiaParams; ++c) {
@@ -151,9 +150,80 @@ TEST(ident_solver_projects_infeasible_actuators) {
         CHECK(std::abs(r.dc[size_t(j)]) <= r.coulomb[size_t(j)] + 1e-12);
         CHECK(fc0[size_t(j)] >= 0.0);
         CHECK(fc1[size_t(j)] <= 0.0);
-        CHECK(r.armature[size_t(j)] >= 0.0);
+        CHECK(std::isfinite(r.armature[size_t(j)]));
     }
     CHECK(r.armature[0] == 0.0 && r.armature[1] == 0.0);
+}
+
+TEST(ident_solver_recovers_negative_armature) {
+    const Phi70 phi = cad_phi();
+    Vec7 a{}, fv{}, b{}, jm{};
+    for (int j = 0; j < kJoints; ++j) {
+        a[size_t(j)] = 0.5;
+        fv[size_t(j)] = 0.1;
+        b[size_t(j)] = 0.02;
+        jm[size_t(j)] = j >= 2 ? -0.01 : 0.0;
+    }
+    const auto samples = synthetic_samples(phi, a, fv, b, jm, 400, 5);
+
+    IdentifyOptions opt;
+    opt.regularization = 1e6;
+    opt.friction_ridge = 0.0;
+    opt.dc_ridge = 0.0;
+    opt.armature_ridge = 0.0;
+    opt.physical_links = false;
+    const IdentResult r = identify(samples, opt);
+
+    for (int j = 0; j < kJoints; ++j) {
+        CHECK_NEAR(r.armature[size_t(j)], j >= 2 ? -0.01 : 0.0, 2e-6);
+    }
+}
+
+TEST(ident_solver_recovers_firmware_v2_asymmetric_friction) {
+    // Generate data with exactly firmware law_friction_v2:
+    //   tau_f = fv*dq + 0.5*(fc0-fc1)*tanh(dq/eps) + 0.5*(fc0+fc1)*tanh^2(dq/eps).
+    const Phi70 phi = cad_phi();
+    const double eps = 0.05;
+    Vec7 fc0{}, fc1{}, fv{}, jm{};
+    for (int j = 0; j < kJoints; ++j) {
+        fc0[size_t(j)] = 0.6 + 0.1 * j;
+        fc1[size_t(j)] = -0.4 - 0.05 * j;
+        fv[size_t(j)] = 0.05 + 0.01 * j;
+    }
+    std::mt19937_64 rng(11);
+    std::uniform_real_distribution<double> qd(-0.7, 0.7);
+    std::uniform_real_distribution<double> vd(-1.0, 1.0);
+    std::uniform_real_distribution<double> ad(-3.0, 3.0);
+    std::vector<SamplePoint> samples;
+    for (int s = 0; s < 400; ++s) {
+        SamplePoint sp;
+        for (int j = 0; j < kJoints; ++j) {
+            sp.q[size_t(j)] = qd(rng);
+            sp.dq[size_t(j)] = vd(rng);
+            sp.ddq[size_t(j)] = ad(rng);
+        }
+        const Vec7 tau = rnea(sp.q, sp.dq, sp.ddq, phi);
+        for (int j = 0; j < kJoints; ++j) {
+            const double th = std::tanh(sp.dq[size_t(j)] / eps);
+            const double fr = fv[size_t(j)] * sp.dq[size_t(j)] +
+                              0.5 * (fc0[size_t(j)] - fc1[size_t(j)]) * th +
+                              0.5 * (fc0[size_t(j)] + fc1[size_t(j)]) * th * th;
+            sp.tau[size_t(j)] = tau[size_t(j)] + fr;
+        }
+        samples.push_back(sp);
+    }
+    IdentifyOptions opt;
+    opt.regularization = 1e6;
+    opt.friction_ridge = 0.0;
+    opt.dc_ridge = 0.0;
+    opt.armature_ridge = 0.0;
+    opt.physical_links = false;
+    const IdentResult r = identify(samples, opt);
+    for (int j = 0; j < kJoints; ++j) {
+        CHECK_NEAR(r.fc0()[size_t(j)], fc0[size_t(j)], 1e-6);
+        CHECK_NEAR(r.fc1()[size_t(j)], fc1[size_t(j)], 1e-6);
+        CHECK_NEAR(r.viscous[size_t(j)], fv[size_t(j)], 1e-6);
+    }
 }
 
 TEST(ident_solver_cad_fill_preserves_inertial_prediction) {

@@ -2,6 +2,7 @@
 #include "test_framework.hpp"
 
 #include <cmath>
+#include <stdexcept>
 
 #include "litearm/ident/model.hpp"
 
@@ -73,6 +74,29 @@ TEST(ident_active_regressor_layout) {
     // actuator entries for joint 1.
     CHECK_NEAR(Y[size_t(70 + 1)], 0.0, 1e-15);
     CHECK_NEAR(Y[size_t(77 + 1)], 0.0, 1e-15);
+}
+
+TEST(ident_active_regressor_tanh_matches_firmware_v2) {
+    const FrictionBasis fb = FrictionBasis::tanh(0.05);
+    const auto Y = active_regressor(kQ, kDq, kDdq);
+    for (int j = 0; j < kJoints; ++j) {
+        const double th = std::tanh(kDq[size_t(j)] / 0.05);
+        CHECK_NEAR(Y[size_t(j * kActiveParams + 70 + j)], th, 1e-15);
+        CHECK_NEAR(Y[size_t(j * kActiveParams + 77 + j)], kDq[size_t(j)], 1e-15);
+        CHECK_NEAR(Y[size_t(j * kActiveParams + 84 + j)], th * th, 1e-15);
+        CHECK_NEAR(fb.even(kDq[size_t(j)]),
+                   std::tanh(kDq[size_t(j)] / 0.05) *
+                       std::tanh(kDq[size_t(j)] / 0.05),
+                   1e-15);
+    }
+}
+
+TEST(ident_friction_basis_rejects_invalid_params) {
+    CHECK_THROWS_AS(FrictionBasis::tanh(0.0), std::invalid_argument);
+    CHECK_THROWS_AS(FrictionBasis::tanh(-0.05), std::invalid_argument);
+    CHECK_THROWS_AS(FrictionBasis::tanh(std::nan("")), std::invalid_argument);
+    CHECK_THROWS_AS(FrictionBasis::atan(0.0), std::invalid_argument);
+    CHECK_THROWS_AS(FrictionBasis::atan(-300.0), std::invalid_argument);
 }
 
 TEST(ident_fk_and_sigma_match_dh_chain) {

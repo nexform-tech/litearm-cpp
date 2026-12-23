@@ -17,7 +17,9 @@ struct IdentifyOptions {
     double dc_ridge = 1e5;          // asymmetry b zero-mean ridge
     bool fix_dc = false;            // drop the DC columns, b = 0
     double armature_ridge = 1e-2;   // jm3..jm7 zero-mean ridge
-    double K_coulomb = 300.0;
+    /// Friction regressor shape; default matches firmware 1.14.4 v2
+    /// (tanh(dq/fric_v2_eps), eps=0.05).
+    FrictionBasis friction{};
     bool physical_links = true;     // blend non-PD I_com toward CAD
     double cad_min_eig = 1e-5;
     /// Fix all 70 inertia parameters to `fixed_phi` and solve only the
@@ -46,7 +48,7 @@ struct IdentificationInfo {
     int n_samples = 0;
     int n_rows = 0;
     int n_params = kActiveParams;
-    std::array<int, 4> projection{{0, 0, 0, 0}};  // a, fv, |b|>a, jm
+    std::array<int, 4> projection{{0, 0, 0, 0}};  // a, fv, |b|>a, non-finite jm
     std::vector<double> cad_blend_alpha;
     bool physical_links = true;
     bool fixed_inertia = false;

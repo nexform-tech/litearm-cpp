@@ -354,9 +354,44 @@ double smooth_coulomb(double dq, double K) {
     return (2.0 / M_PI) * std::atan(K * dq);
 }
 
+FrictionBasis FrictionBasis::tanh(double eps) {
+    if (!(std::isfinite(eps) && eps > 0.0)) {
+        throw std::invalid_argument(
+            "FrictionBasis::tanh: eps must be finite and positive");
+    }
+    FrictionBasis b;
+    b.shape = Shape::Tanh;
+    b.eps = eps;
+    return b;
+}
+
+FrictionBasis FrictionBasis::atan(double K) {
+    if (!(std::isfinite(K) && K > 0.0)) {
+        throw std::invalid_argument(
+            "FrictionBasis::atan: K must be finite and positive");
+    }
+    FrictionBasis b;
+    b.shape = Shape::Atan;
+    b.K = K;
+    return b;
+}
+
+double FrictionBasis::odd(double dq) const {
+    if (shape == Shape::Tanh) return std::tanh(dq / eps);
+    return smooth_coulomb(dq, K);
+}
+
+double FrictionBasis::even(double dq) const {
+    if (shape == Shape::Tanh) {
+        const double th = std::tanh(dq / eps);
+        return th * th;  // firmware law_friction_v2: b * th^2
+    }
+    return std::abs(smooth_coulomb(dq, K));  // legacy |sc|
+}
+
 std::array<double, kJoints * kActiveParams> active_regressor(
-    const Vec7& q, const Vec7& dq, const Vec7& ddq, double K_coulomb,
-    const Vec3& gravity) {
+    const Vec7& q, const Vec7& dq, const Vec7& ddq,
+    const FrictionBasis& basis, const Vec3& gravity) {
     const auto Yi = inertia_regressor(q, dq, ddq, gravity);
     std::array<double, kJoints * kActiveParams> Y{};
     Y.fill(0.0);
@@ -364,13 +399,18 @@ std::array<double, kJoints * kActiveParams> active_regressor(
         for (int c = 0; c < kInertiaParams; ++c) {
             Y[size_t(j * kActiveParams + c)] = Yi[size_t(j * kInertiaParams + c)];
         }
-        const double sc = smooth_coulomb(dq[size_t(j)], K_coulomb);
-        Y[size_t(j * kActiveParams + 70 + j)] = sc;
+        Y[size_t(j * kActiveParams + 70 + j)] = basis.odd(dq[size_t(j)]);
         Y[size_t(j * kActiveParams + 77 + j)] = dq[size_t(j)];
-        Y[size_t(j * kActiveParams + 84 + j)] = std::abs(sc);
+        Y[size_t(j * kActiveParams + 84 + j)] = basis.even(dq[size_t(j)]);
         if (j >= 2) Y[size_t(j * kActiveParams + 91 + (j - 2))] = ddq[size_t(j)];
     }
     return Y;
+}
+
+std::array<double, kJoints * kActiveParams> active_regressor(
+    const Vec7& q, const Vec7& dq, const Vec7& ddq, double K_coulomb,
+    const Vec3& gravity) {
+    return active_regressor(q, dq, ddq, FrictionBasis::atan(K_coulomb), gravity);
 }
 
 FkResult fk_ee(const Vec7& q) {

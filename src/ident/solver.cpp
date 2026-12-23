@@ -82,10 +82,12 @@ ProjectionCounts project_actuators(Vec7& a, Vec7& fv, Vec7& b, Vec7& jm) {
         b[size_t(i)] = std::clamp(b[size_t(i)], -a[size_t(i)], a[size_t(i)]);
         if (i < 2) {
             jm[size_t(i)] = 0.0;
-        } else {
-            if (jm[size_t(i)] < 0.0) ++c.jm;
-            jm[size_t(i)] = std::max(jm[size_t(i)], 0.0);
+        } else if (!std::isfinite(jm[size_t(i)])) {
+            ++c.jm;
+            jm[size_t(i)] = 0.0;
         }
+        // Firmware jm is an identification basis coefficient (dyn_jm_default.h
+        // has negative J3..J7 values), so negative jm is kept as solved.
     }
     return c;
 }
@@ -156,7 +158,7 @@ IdentResult identify(const std::vector<SamplePoint>& samples,
 
     for (std::size_t s = 0; s < samples.size(); ++s) {
         const SamplePoint& sp = samples[s];
-        const auto Y = active_regressor(sp.q, sp.dq, sp.ddq, options.K_coulomb,
+        const auto Y = active_regressor(sp.q, sp.dq, sp.ddq, options.friction,
                                         options.gravity);
         Eigen::Matrix<double, kJoints, kActiveParams> Yb;
         Eigen::Matrix<double, kJoints, 1> tb;
@@ -402,7 +404,7 @@ IdentResult identify(const std::vector<SamplePoint>& samples,
     // RMSE and ablations.
     std::array<double, kJoints> sse{}, sse_no_dc{}, sse_no_jm{}, sse_no_act{};
     for (const auto& sp : samples) {
-        const auto Y = active_regressor(sp.q, sp.dq, sp.ddq, options.K_coulomb,
+        const auto Y = active_regressor(sp.q, sp.dq, sp.ddq, options.friction,
                                         options.gravity);
         for (int j = 0; j < kJoints; ++j) {
             double pred = 0.0;

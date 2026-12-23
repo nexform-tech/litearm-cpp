@@ -84,12 +84,39 @@ std::array<double, kJoints * kInertiaParams> inertia_regressor(
     const Vec7& q, const Vec7& dq, const Vec7& ddq,
     const Vec3& gravity = Vec3{0.0, 0.0, -9.81});
 
+/// Friction regressor shape.  Firmware 1.14.4 `law_friction_v2` uses
+///   th = tanh(dq / eps)
+///   tau_f = fv*dq + a*th + b*th^2,   a = (fc0 - fc1)/2, b = (fc0 + fc1)/2
+/// with eps = `fric_v2_eps` (default 0.05).  `Atan` keeps the legacy
+/// (2/pi)*atan(K*dq) Coulomb shape and |sc| even column for old results.
+struct FrictionBasis {
+    enum class Shape { Tanh, Atan };
+    Shape shape = Shape::Tanh;
+    double eps = 0.05;  // firmware fric_v2_eps (Tanh)
+    double K = 300.0;   // legacy Atan steepness
+
+    static FrictionBasis tanh(double eps = 0.05);
+    static FrictionBasis atan(double K = 300.0);
+
+    /// Odd friction column (a): tanh(dq/eps) or (2/pi)*atan(K*dq).
+    double odd(double dq) const;
+    /// Even friction column (b): th^2 (firmware v2) or |sc| (legacy Atan).
+    double even(double dq) const;
+};
+
 /// 7 x 96 regressor: inertia | smooth Coulomb | viscous | DC | jm3..jm7.
+/// The odd column uses `basis.odd(dq)`; the DC column uses `basis.even(dq)`.
 std::array<double, kJoints * kActiveParams> active_regressor(
-    const Vec7& q, const Vec7& dq, const Vec7& ddq, double K_coulomb = 300.0,
+    const Vec7& q, const Vec7& dq, const Vec7& ddq,
+    const FrictionBasis& basis = FrictionBasis::tanh(),
     const Vec3& gravity = Vec3{0.0, 0.0, -9.81});
 
-/// Smooth Coulomb column (2/pi)*atan(K*dq).
+/// Legacy overload: selects the Atan shape with steepness K.
+std::array<double, kJoints * kActiveParams> active_regressor(
+    const Vec7& q, const Vec7& dq, const Vec7& ddq, double K_coulomb,
+    const Vec3& gravity = Vec3{0.0, 0.0, -9.81});
+
+/// Legacy smooth Coulomb column (2/pi)*atan(K*dq).
 double smooth_coulomb(double dq, double K = 300.0);
 
 /// Forward kinematics and the 6x7 geometric Jacobian at the ee frame.

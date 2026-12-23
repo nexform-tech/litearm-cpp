@@ -26,6 +26,9 @@ TEST(ident_python_log_regression) {
     CHECK_EQ(int(samples.size()), 40000);
     IdentifyOptions opt;
     opt.diagnostics_max_rows = 100000;
+    // The Python 17 reference log was generated with the legacy atan(300)
+    // regressor; the C++ default now matches firmware v2 tanh(dq/0.05).
+    opt.friction = FrictionBasis::atan(300.0);
     const IdentResult r = identify(samples, opt);
 
     CHECK_EQ(r.info.rank, 69);

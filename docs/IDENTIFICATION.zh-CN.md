@@ -29,12 +29,23 @@ ctest --test-dir build -R 'test_ident_' --output-on-failure
 | `[84,91)` | 非对称 `b` |
 | `[91,96)` | 电枢 `jm3..jm7` |
 
-`fc0 = a + b`，`fc1 = -a + b`。`jm1/jm2` 与 link1/link2 的 `Izz` 结构共线，固定为 0。
+`fc0 = a + b`，`fc1 = -a + b`。`jm1/jm2` 与 link1/link2 的 `Izz` 结构共线，固定为 0；
+`jm3..jm7` 是辨识基系数，允许为负（与固件 `dyn_jm_default.h` 约定一致）。
 `fv2/fv3` 是 HYY 预留字段，保持 0。惯性块使用 Pinocchio 的 `toDynamicParameters`
 约定；固件模型的 `set_body` 字段是绕质心的，因此 `phi_to_body10` 负责做平行轴转换。
 
+默认摩擦回归量与固件 1.14.4 `law_friction_v2` 一致：`th = tanh(dq/eps)`，
+`eps = fric_v2_eps`（默认 0.05），奇列 `a*th`、偶列 `b*th^2`（等价于
+`fv*dq + 0.5*(fc0-fc1)*th + 0.5*(fc0+fc1)*th^2`）。可用 `--fric-eps` 覆盖 `eps`，
+或用 `--fric-model atan --coulomb-k K` 选择旧结果使用的
+`(2/pi)*atan(K*dq)` / `|sc|` 回归量。`--fric-eps` 必须在固件钳制范围
+`[1e-3, 0.5]` 内；`--coulomb-k` 必须为有限正数。
+
 **默认固定惯量方案。** `10_identify` 通常从 `examples/SN.yaml` 固定全部 70 个惯性
-参数，只辨识摩擦/电枢块；见下文“固定惯量”。要用 `--full-inertia` 解全部 96 个参数。
+参数，只辨识摩擦/电枢块；见下文“固定惯量”。随包模板暂时硬编码为固件 1.14.4 出厂
+默认 bank（`defaults.c` / `dyn_model_data.h` / `dyn_jm_default.h`）；在固件参数读回
+功能实现前，flash 导入的逐台 bank 仍需用 `--fixed-model` 单独指定。
+要用 `--full-inertia` 解全部 96 个参数。
 
 **单位质量基准（`--full-inertia`）。** 控制器的出厂 bank 把每个臂连杆质量都写成 1.0
 （厂商 SN 模板也一样）。因此 `10_identify` 在这个基准下辨识：每个质量列固定为 1，
@@ -102,9 +113,11 @@ ctest --test-dir build -R 'test_ident_' --output-on-failure
 以及采集参数。旧的 `identified_params_*.yaml` schema 不再写出（示例 10 和 11 仍可
 用 `--load-result`/`--load-params` 读取它）。
 
-在 Python 参考日志上，C++ 求解器复现 Python 结果：
-`rank=69/96`，`rank_inertia=43/70`，逐关节 RMSE
-`0.5264 / 0.7338 / 0.3649 / 0.2424 / 0.1271 / 0.0683 / 0.0799 Nm`。
+在 Python 参考日志上，C++ 求解器使用旧回归量（`--fric-model atan --coulomb-k 300`，
+Python 17 日志当时用的就是它）复现 Python 结果：`rank=69/96`，
+`rank_inertia=43/70`，逐关节 RMSE
+`0.5264 / 0.7338 / 0.3649 / 0.2424 / 0.1271 / 0.0683 / 0.0799 Nm`。默认现在改为
+固件 v2 的 `tanh(dq/0.05)` 回归量，因此用默认参数重放旧日志不会得到上面这组数值。
 
 ## 真机采集
 
@@ -225,8 +238,8 @@ URDF 限位内；每段会打印施加的平移/缩放。没有末端高度抬�
 
 固定惯量原样保留，即使它并非物理可行（例如控制器 bank 的 `m=1` 和负的质心惯量）；
 运行会打印警告。此时 `rank_fit` 是 26 个活跃列的秩，而 `rank` 仍描述完整的 96 列
-回归量。`fv2/fv3` 保持 0，通常的非负/`|b|<=a` 投影仍作用于辨识出的摩擦；特别是，
-想要负 `jm` 的解会被钳到 0。
+回归量。`fv2/fv3` 保持 0，通常的非负/`|b|<=a` 投影仍作用于辨识出的摩擦。
+`jm3..jm7` 允许为负（仅 `jm1/jm2` 固定为 0）。
 
 ```bash
 # 默认方案：固定 examples/SN.yaml，只解摩擦/电枢
