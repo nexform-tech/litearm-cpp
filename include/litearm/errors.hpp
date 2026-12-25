@@ -203,8 +203,10 @@ std::string err_reason(uint8_t cmd, uint8_t code);
 ///
 /// 判据是白名单 ("只有它说可重试才重试") 而不是"黑名单": 固件对这几个码的注释是并列的:
 ///   0x03 "可重试 (反馈未齐 / CMODE 首写…重发即可)"      -> 重试
+///   0x0A "Enable 前 RID 回读窗口耗尽仍未确认 (可重试)"   -> 重试
 ///   0x06 "锁存须先 reset (EMERGENCY/joint_fault)"        -> 否
 ///   0x07 "CMODE 补写预算耗尽, 重发无用, 须现场排查"      -> 否
+///   0x09 "电机 RID 与 active motor caps 不一致, 重发无用" -> 否
 ///   0x00 固件没有这条命令 (default 分支)                  -> 否
 /// 黑名单写法 ("除 0x06 外都重试") 会让 0x07 与 0x00 各自白耗 3.3 秒。
 const std::set<uint8_t>& enable_retryable_codes();

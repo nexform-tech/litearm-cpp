@@ -108,6 +108,19 @@ const std::map<std::pair<int, int>, std::string>& build_err_text() {
                        "(重发无用)。码值虽与运动命令的 0x06 相同, 但判据不同 —— "
                        "本档只看 EMERGENCY / joint_fault, 不判掉线刚性持位锁存"},
         {{0x10, 0x07}, "部分轴 CMODE 补写预算耗尽仍未进 MIT —— **重发无用**, 须现场排查"},
+        {{0x10, 0x09}, "电机 RID_PMAX/VMAX/TMAX 与 active motor caps 的 mit_* 不一致 —— "
+                       "**重发无用**; 用 CMD_GET_MOTOR_CHECK (0x1D) 查看具体关节/寄存器/"
+                       "期望值/实际值, 修正 motor caps 或电机寄存器后重新使能"},
+        {{0x10, 0x0A}, "可重试 —— Enable 前 RID 回读窗口耗尽仍未确认 (电机未应答/掉线); "
+                       "重发会重新校验"},
+        // ---- 0x09 SET_MOTOR_CAPS ----
+        {{0x09, 0x01}, "载荷长度不足 (需 140 字节: 35×f32 LE)"},
+        {{0x09, 0x02}, "数值/不变量非法, 或与当前参数冲突 (active caps 未修改)"},
+        {{0x09, 0x04}, "武装中 (enabled / enable_pending 在途) —— 须先失能"},
+        {{0x09, 0x05}, "忙 —— 标零 / 参数保存 / Enable 前 RID 校验进行中"},
+        // ---- 0x0A GET_MOTOR_CAPS / 0x1D GET_MOTOR_CHECK ----
+        {{0x0A, 0x01}, "载荷必须为空 (本命令不吃参数)"},
+        {{0x1D, 0x01}, "载荷必须为空 (本命令不吃参数)"},
 
         // ---- 0x15 ENTER_DFU (SDK 里唯一的终端态操作: 进 ROM bootloader) ----
         {{0x15, 0x01}, "载荷必须为空 (本命令不吃参数)"},
@@ -250,7 +263,7 @@ std::string err_reason(uint8_t cmd, uint8_t code) {
 }
 
 const std::set<uint8_t>& enable_retryable_codes() {
-    static const std::set<uint8_t> kCodes = {0x03};
+    static const std::set<uint8_t> kCodes = {0x03, 0x0A};
     return kCodes;
 }
 
